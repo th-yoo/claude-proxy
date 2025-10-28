@@ -1,0 +1,36 @@
+{
+  "name": "claude-proxy",
+  "version": "1.0.0",
+  "description": "TypeScript/Node.js proxy that converts Claude Code functionality into Claude API-compatible server",
+  "main": "index.ts",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "bun run index.ts",
+    "dev": "bun --hot index.ts",
+    "test": "bun test",
+    "lint": "echo 'Lint not configured yet'",
+    "build": "echo 'Build not needed with Bun'"
+  },
+  "keywords": [
+    "claude",
+    "anthropic",
+    "proxy",
+    "api",
+    "typescript",
+    "nodejs",
+    "bun"
+  ],
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^24.9.1"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.28",
+    "zod": "^4.1.12"
+  }
+}

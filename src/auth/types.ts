@@ -71,6 +71,7 @@ export interface TokenValidation {
   isValid: boolean;
   isExpired: boolean;
   needsRefresh: boolean;
+  shouldRefreshProactively: boolean;
   expiresIn?: number;
 }
 
@@ -90,8 +91,15 @@ export class CredentialsNotFoundError extends AuthenticationError {
 }
 
 export class TokenExpiredError extends AuthenticationError {
-  constructor(message = 'Authentication token has expired') {
-    super(message);
+  constructor(message = 'Authentication token has expired', cause?: Error) {
+    super(message, cause);
     this.name = 'TokenExpiredError';
+  }
+}
+
+export class TokenRefreshError extends AuthenticationError {
+  constructor(message: string, cause?: Error) {
+    super(message, cause);
+    this.name = 'TokenRefreshError';
   }
 }

@@ -149,6 +149,37 @@ The proxy automatically discovers Claude Code credentials from these locations:
 }
 ```
 
+### Token Management
+
+The proxy automatically manages Claude authentication tokens with intelligent refresh logic:
+
+#### Features
+
+- **Proactive Refresh**: Tokens are refreshed 5 minutes before expiration to prevent service interruption
+- **Concurrency Safe**: Multiple simultaneous requests share a single refresh operation to avoid race conditions
+- **Graceful Degradation**: Service continues during transient OAuth API failures if token still valid
+- **Double-Check Pattern**: Prevents unnecessary refresh operations when token already refreshed by concurrent request
+
+#### Token Lifecycle
+
+1. **Token valid** (> 5 min remaining) → Used directly, no refresh
+2. **Token within buffer** (≤ 5 min remaining) → Proactive refresh triggered
+3. **Token expired** → Reactive refresh triggered
+4. **Refresh fails + token valid** → Uses existing token, logs warning
+5. **Refresh fails + token expired** → Returns 401 error, requires re-authentication
+
+#### Monitoring
+
+Check the logs for token management events:
+
+```
+[2025-01-07T10:30:00Z] [Auth] Token validation: expiresIn=240s, shouldRefreshProactively=true
+[2025-01-07T10:30:00Z] [Auth] Starting token refresh (reason: proactive_refresh, expiresIn: 240s)
+[2025-01-07T10:30:01Z] [Auth] Token refresh successful (newExpiresIn: 3600s)
+```
+
+For detailed token management behavior and use cases, see `docs/use-cases.md`.
+
 ## Configuration
 
 Environment variables:
@@ -214,15 +245,35 @@ The `examples/` directory contains test scripts:
 1. **No credentials found**:
    ```bash
    claude /login
-   # or
-   claude setup-token
+   ```
+   The proxy will automatically discover credentials after successful authentication.
+
+2. **Token expired and refresh failed**:
+   If you see "Token expired" errors, re-authenticate:
+   ```bash
+   claude /login
+   ```
+   The proxy will detect the new credentials automatically.
+
+3. **Token refresh warnings** (token still valid):
+   ```
+   ⚠️  Token refresh failed but token still valid for XXs. Using existing token.
+   ```
+   This is normal during transient network issues. The proxy will retry on the next request.
+
+4. **Permission errors**:
+   Ensure credential files have proper permissions:
+   ```bash
+   chmod 600 ~/.claude/.credentials.json
    ```
 
-2. **Credentials expired**:
-   The proxy automatically refreshes tokens when possible.
+5. **Check authentication status**:
+   ```bash
+   curl http://localhost:3000/health
+   ```
+   Response includes authentication status and token expiry information.
 
-3. **Permission errors**:
-   Ensure credential files have proper permissions (600).
+For more detailed troubleshooting, see `docs/troubleshooting.md`.
 
 ### Common Errors
 

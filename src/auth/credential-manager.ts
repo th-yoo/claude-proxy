@@ -9,14 +9,19 @@ import {
   TokenValidation,
   CredentialsNotFoundError,
   TokenExpiredError,
+  TokenRefreshError,
   AuthenticationError,
 } from './types.js';
 import { findCredentialFile, readJsonFile, writeJsonFile } from '../utils/file-utils.js';
+
+// Proactive refresh buffer: refresh tokens 5 minutes before expiration
+const REFRESH_BUFFER_MS = 5 * 60 * 1000; // 5 minutes
 
 export class CredentialManager {
   private cachedCredentials: ClaudeCredentials | null = null;
   private lastChecked = 0;
   private readonly CACHE_TTL = 30000; // 30 seconds
+  private refreshPromise: Promise<string> | null = null;
 
   /**
    * Discover Claude Code credentials from standard locations
@@ -68,19 +73,36 @@ export class CredentialManager {
     const token = credentials.claudeAiOauth;
     const validation = this.validateToken(token);
 
-    if (!validation.isValid) {
-      if (validation.needsRefresh) {
-        // Token is expired but we have a refresh token
-        const refreshedToken = await this.refreshToken(token.refreshToken);
-
-        // Update credentials with new token
-        credentials.claudeAiOauth = { ...token, ...refreshedToken };
-        await this.saveCredentials(credentials);
-
-        return refreshedToken.accessToken;
-      } else {
-        throw new TokenExpiredError('Token is expired and cannot be refreshed');
+    // Check if proactive or reactive refresh needed
+    if (validation.shouldRefreshProactively || !validation.isValid) {
+      // Reuse in-flight refresh if one exists (concurrency control)
+      if (this.refreshPromise) {
+        return await this.refreshPromise;
       }
+
+      // Start new refresh with error recovery
+      this.refreshPromise = this.performRefresh(credentials)
+        .catch((error) => {
+          // GRACEFUL DEGRADATION: If token not expired, use existing
+          if (!validation.isExpired) {
+            const timestamp = new Date().toISOString();
+            const errorMsg = error instanceof Error ? error.message : String(error);
+            console.warn(`[${timestamp}] [Auth] ⚠️  Token refresh failed but token still valid for ${validation.expiresIn}s. Using existing token. Error: ${errorMsg}`);
+            return token.accessToken;
+          }
+
+          // Token expired and refresh failed - must fail
+          throw new TokenExpiredError(
+            `Token expired at ${new Date(token.expiresAt!).toISOString()} and refresh failed: ${error instanceof Error ? error.message : String(error)}. Please re-authenticate using: claude /login`,
+            error instanceof Error ? error : undefined
+          );
+        })
+        .finally(() => {
+          // Clear promise after completion (success or failure)
+          this.refreshPromise = null;
+        });
+
+      return await this.refreshPromise;
     }
 
     return token.accessToken;
@@ -94,23 +116,81 @@ export class CredentialManager {
 
     // If no expiration info, assume it's valid (for backward compatibility)
     if (!token.expiresAt) {
+      console.log(`[${new Date().toISOString()}] [Auth] Token validation: no expiration info, assuming valid (backward compatibility)`);
       return {
         isValid: true,
         isExpired: false,
         needsRefresh: false,
+        shouldRefreshProactively: false,
       };
     }
 
     const expiresAt = token.expiresAt;
     const isExpired = now >= expiresAt;
+    const expiresIn = isExpired ? 0 : Math.floor((expiresAt - now) / 1000);
     const needsRefresh = isExpired && !!token.refreshToken;
 
-    return {
+    // Check if within refresh buffer (proactive refresh)
+    const shouldRefreshProactively = !isExpired && (now + REFRESH_BUFFER_MS >= expiresAt);
+
+    const validation = {
       isValid: !isExpired,
       isExpired,
       needsRefresh,
-      expiresIn: isExpired ? 0 : Math.floor((expiresAt - now) / 1000),
+      shouldRefreshProactively,
+      expiresIn,
     };
+
+    console.log(`[${new Date().toISOString()}] [Auth] Token validation: expiresIn=${expiresIn}s, shouldRefreshProactively=${shouldRefreshProactively}`);
+
+    return validation;
+  }
+
+  /**
+   * Perform token refresh with double-check pattern and error handling
+   * @private
+   */
+  private async performRefresh(credentials: ClaudeCredentials): Promise<string> {
+    const timestamp = new Date().toISOString();
+
+    // DOUBLE-CHECK: reload from disk after "acquiring lock"
+    const latestCreds = await this.discoverCredentials();
+    if (!latestCreds) {
+      throw new CredentialsNotFoundError('Credentials disappeared during refresh');
+    }
+
+    const latestValidation = this.validateToken(latestCreds.claudeAiOauth);
+
+    // Another request may have refreshed while we were waiting
+    if (!latestValidation.shouldRefreshProactively && latestValidation.isValid) {
+      console.log(`[${timestamp}] [Auth] Token already refreshed by another request, skipping`);
+      return latestCreds.claudeAiOauth.accessToken;
+    }
+
+    // Perform actual refresh
+    const token = latestCreds.claudeAiOauth;
+    const reason = latestValidation.isExpired ? 'expired' : 'proactive_refresh';
+    console.log(`[${timestamp}] [Auth] Starting token refresh (reason: ${reason}, expiresIn: ${latestValidation.expiresIn}s)`);
+
+    try {
+      const refreshedToken = await this.refreshToken(token.refreshToken);
+
+      // Update credentials with new token
+      latestCreds.claudeAiOauth = { ...token, ...refreshedToken };
+      await this.saveCredentials(latestCreds);
+
+      const newExpiresIn = refreshedToken.expiresAt
+        ? Math.floor((refreshedToken.expiresAt - Date.now()) / 1000)
+        : 'unknown';
+
+      console.log(`[${timestamp}] [Auth] Token refresh successful (newExpiresIn: ${newExpiresIn}s)`);
+
+      return refreshedToken.accessToken;
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      console.error(`[${timestamp}] [Auth] Token refresh failed (error: ${errorMsg})`);
+      throw error;
+    }
   }
 
   /**
